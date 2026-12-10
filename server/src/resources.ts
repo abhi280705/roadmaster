@@ -1,0 +1,812 @@
+
+import { Router, Request, Response, NextFunction } from "express";
+import { z } from "zod";
+import { query } from "./db.js";
+
+const router = Router();
+
+const configs: Record<string, {
+  table: string;
+  fields: string[];
+  required: string[];
+  roles?: string[];
+}> = {
+  vehicles: {
+    table: "vehicles",
+    fields: [
+      "branch_id", "registration_no", "make", "model", "year",
+      "vehicle_type", "vin", "color", "status", "odometer_km",
+      "purchase_date", "insurance_expiry"
+    ],
+    required: ["registration_no"]
+  },
+  drivers: {
+    table: "drivers",
+    fields: [
+      "branch_id", "full_name", "phone", "email", "licence_no",
+      "licence_expiry", "emergency_contact", "status"
+    ],
+    required: ["full_name"]
+  },
+  trips: {
+    table: "trips",
+    fields: [
+      "vehicle_id", "driver_id", "origin", "destination",
+      "scheduled_at", "started_at", "completed_at", "status",
+      "distance_km", "notes"
+    ],
+    required: ["origin", "destination"]
+  },
+  maintenance: {
+    table: "maintenance_jobs",
+    fields: [
+      "vehicle_id", "title", "provider", "cost",
+      "due_date", "status", "notes"
+    ],
+    required: ["vehicle_id", "title"]
+  },
+  compliance: {
+    table: "compliance_documents",
+    fields: [
+      "vehicle_id", "driver_id", "document_type",
+      "document_number", "expires_on", "status"
+    ],
+    required: ["document_type", "expires_on"]
+  },
+  expenses: {
+    table: "expenses",
+    fields: [
+      "vehicle_id", "category", "amount", "currency",
+      "occurred_on", "vendor", "description"
+    ],
+    required: ["category", "amount"]
+  },
+  fuel: {
+    table: "fuel_logs",
+    fields: [
+      "vehicle_id", "filled_on", "litres",
+      "price_per_litre", "odometer_km", "vendor"
+    ],
+    required: ["vehicle_id", "litres", "price_per_litre"]
+  },
+  partners: {
+    table: "service_partners",
+    fields: [
+      "name", "service_type", "contact_name", "phone",
+      "email", "address", "rating", "notes"
+    ],
+    required: ["name"]
+  },
+  rentals: {
+    table: "rental_bookings",
+    fields: [
+      "vehicle_id", "customer_name", "customer_email",
+      "customer_phone", "start_at", "end_at",
+      "pickup_location", "dropoff_location", "total_amount",
+      "currency", "status", "payment_status", "notes"
+    ],
+    required: [
+      "vehicle_id", "customer_name", "start_at", "end_at"
+    ]
+  },
+  invoices: {
+    table: "invoices",
+    fields: [
+      "invoice_number", "customer_name", "customer_email",
+      "issue_date", "due_date", "subtotal", "tax", "total",
+      "currency", "status", "booking_id", "notes"
+    ],
+    required: ["invoice_number", "customer_name", "total"]
+  },
+  branches: {
+    table: "branches",
+    fields: [
+      "name", "address", "city", "country", "phone"
+    ],
+    required: ["name"]
+  }
+};
+
+const auth = (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) =>
+  req.session.organizationId
+    ? next()
+    : res.status(401).json({ error: "Authentication required" });
+
+const allow = (...roles: string[]) =>
+  (req: Request, res: Response, next: NextFunction) =>
+    roles.includes(req.session.role || "")
+      ? next()
+      : res.status(403).json({ error: "Insufficient permissions" });
+
+const org = (req: Request) => req.session.organizationId!;
+
+async function checkRelatedOwnership(
+  req: Request,
+  resource: string,
+  body: any
+) {
+  const relations: Record<string, Record<string, string>> = {
+    vehicles: { branch_id: "branches" },
+    drivers: { branch_id: "branches" },
+    trips: {
+      vehicle_id: "vehicles",
+      driver_id: "drivers"
+    },
+    maintenance: { vehicle_id: "vehicles" },
+    compliance: {
+      vehicle_id: "vehicles",
+      driver_id: "drivers"
+    },
+    expenses: { vehicle_id: "vehicles" },
+    fuel: { vehicle_id: "vehicles" },
+    rentals: { vehicle_id: "vehicles" },
+    invoices: { booking_id: "rental_bookings" }
+  };
+
+  for (const [field, table] of Object.entries(
+    relations[resource] || {}
+  )) {
+    const id = body?.[field];
+
+    if (id) {
+      const found = await query(
+        `SELECT id FROM ${table}
+         WHERE id = $1 AND organization_id = $2`,
+        [id, org(req)]
+      );
+
+      if (!found.rowCount) {
+        return `${field} does not belong to this organization`;
+      }
+    }
+  }
+
+  return null;
+}
+
+async function audit(
+  req: Request,
+  action: string,
+  type: string,
+  id: string,
+  metadata: any = {}
+) {
+  await query(
+    `INSERT INTO audit_logs
+     (organization_id, user_id, action, entity_type, entity_id, metadata)
+     VALUES ($1, $2, $3, $4, $5, $6)`,
+    [
+      org(req),
+      req.session.userId,
+      action,
+      type,
+      id,
+      JSON.stringify(metadata)
+    ]
+  );
+}
+
+router.use(auth);
+
+router.get("/dashboard", async (req, res, next) => {
+  try {
+    const o = org(req);
+
+    const [v, t, m, e, c, r, d] = await Promise.all([
+      query(
+        `SELECT
+          COUNT(*)::int total,
+          COUNT(*) FILTER (WHERE status = 'on_trip')::int on_trip,
+          COUNT(*) FILTER (WHERE status = 'maintenance')::int maintenance
+         FROM vehicles
+         WHERE organization_id = $1`,
+        [o]
+      ),
+      query(
+        `SELECT
+          COUNT(*)::int total,
+          COUNT(*) FILTER (WHERE status = 'ongoing')::int ongoing
+         FROM trips
+         WHERE organization_id = $1`,
+        [o]
+      ),
+      query(
+        `SELECT COUNT(*)::int open
+         FROM maintenance_jobs
+         WHERE organization_id = $1
+         AND status IN ('open', 'in_progress')`,
+        [o]
+      ),
+      query(
+        `SELECT COALESCE(SUM(amount), 0)::numeric(14,2) total
+         FROM expenses
+         WHERE organization_id = $1
+         AND DATE_TRUNC('month', occurred_on) =
+             DATE_TRUNC('month', CURRENT_DATE)`,
+        [o]
+      ),
+      query(
+        `SELECT COUNT(*)::int due
+         FROM compliance_documents
+         WHERE organization_id = $1
+         AND expires_on <= CURRENT_DATE + INTERVAL '30 days'`,
+        [o]
+      ),
+      query(
+        `SELECT COUNT(*)::int pending
+         FROM rental_bookings
+         WHERE organization_id = $1
+         AND status IN ('pending', 'confirmed', 'active')`,
+        [o]
+      ),
+      query(
+        `SELECT COUNT(*)::int total
+         FROM drivers
+         WHERE organization_id = $1
+         AND status <> 'inactive'`,
+        [o]
+      )
+    ]);
+
+    res.json({
+      vehicles: v.rows[0],
+      trips: t.rows[0],
+      maintenance: m.rows[0],
+      monthlyExpenses: e.rows[0].total,
+      complianceDue: c.rows[0].due,
+      rentals: r.rows[0].pending,
+      drivers: d.rows[0].total
+    });
+  } catch (e) {
+    next(e);
+  }
+});
+
+/* Currency-aware reports */
+router.get("/reports/summary", async (req, res, next) => {
+  try {
+    const o = org(req);
+
+    const [expense, monthly, fleet, trip] = await Promise.all([
+      query(
+        `SELECT
+           currency,
+           category,
+           SUM(amount)::numeric(14,2) AS total
+         FROM expenses
+         WHERE organization_id = $1
+         GROUP BY currency, category
+         ORDER BY currency, total DESC`,
+        [o]
+      ),
+
+      query(
+        `SELECT
+           currency,
+           TO_CHAR(
+             DATE_TRUNC('month', occurred_on),
+             'YYYY-MM'
+           ) AS month,
+           SUM(amount)::numeric(14,2) AS total
+         FROM expenses
+         WHERE organization_id = $1
+           AND occurred_on >= CURRENT_DATE - INTERVAL '11 months'
+         GROUP BY
+           currency,
+           DATE_TRUNC('month', occurred_on)
+         ORDER BY
+           currency,
+           DATE_TRUNC('month', occurred_on)`,
+        [o]
+      ),
+
+      query(
+        `SELECT status, COUNT(*)::int count
+         FROM vehicles
+         WHERE organization_id = $1
+         GROUP BY status
+         ORDER BY status`,
+        [o]
+      ),
+
+      query(
+        `SELECT status, COUNT(*)::int count
+         FROM trips
+         WHERE organization_id = $1
+         GROUP BY status
+         ORDER BY status`,
+        [o]
+      )
+    ]);
+
+    res.json({
+      expensesByCategory: expense.rows,
+      monthlyExpenses: monthly.rows,
+      vehiclesByStatus: fleet.rows,
+      tripsByStatus: trip.rows
+    });
+  } catch (e) {
+    next(e);
+  }
+});
+
+router.get("/integrations/status", (req, res) =>
+  res.json({
+    maps: !!(
+      process.env.MAPBOX_ACCESS_TOKEN ||
+      process.env.GOOGLE_MAPS_API_KEY
+    ),
+    gpsIngestion: !!process.env.GPS_INGEST_KEY,
+    stripe: !!process.env.STRIPE_SECRET_KEY,
+    razorpay: !!(
+      process.env.RAZORPAY_KEY_ID &&
+      process.env.RAZORPAY_KEY_SECRET
+    ),
+    email: !!process.env.RESEND_API_KEY,
+    whatsapp: !!(
+      process.env.WHATSAPP_ACCESS_TOKEN &&
+      process.env.WHATSAPP_PHONE_NUMBER_ID
+    )
+  })
+);
+
+router.get("/gps/latest", async (req, res, next) => {
+  try {
+    const r = await query(
+      `SELECT DISTINCT ON (g.vehicle_id)
+         g.*,
+         v.registration_no
+       FROM gps_locations g
+       JOIN vehicles v
+         ON v.id = g.vehicle_id
+         AND v.organization_id = g.organization_id
+       WHERE g.organization_id = $1
+       ORDER BY g.vehicle_id, g.recorded_at DESC`,
+      [org(req)]
+    );
+
+    res.json(r.rows);
+  } catch (e) {
+    next(e);
+  }
+});
+
+router.post("/gps/ingest", async (req, res, next) => {
+  if (
+    !process.env.GPS_INGEST_KEY ||
+    req.header("x-gps-ingest-key") !== process.env.GPS_INGEST_KEY
+  ) {
+    return res.status(401).json({
+      error: "Invalid GPS ingestion key"
+    });
+  }
+
+  const p = z.object({
+    organizationId: z.string().uuid(),
+    vehicleId: z.string().uuid(),
+    latitude: z.number().min(-90).max(90),
+    longitude: z.number().min(-180).max(180),
+    speedKph: z.number().min(0).optional(),
+    heading: z.number().min(0).max(360).optional(),
+    recordedAt: z.string().datetime().optional(),
+    source: z.string().max(50).default("device")
+  }).safeParse(req.body);
+
+  if (!p.success) {
+    return res.status(400).json({
+      error: "Invalid GPS payload",
+      details: p.error.flatten()
+    });
+  }
+
+  try {
+    const x = p.data;
+
+    const v = await query(
+      `SELECT id FROM vehicles
+       WHERE id = $1 AND organization_id = $2`,
+      [x.vehicleId, x.organizationId]
+    );
+
+    if (!v.rowCount) {
+      return res.status(404).json({
+        error: "Vehicle not found in organization"
+      });
+    }
+
+    const r = await query(
+      `INSERT INTO gps_locations
+       (
+         organization_id, vehicle_id, latitude, longitude,
+         speed_kph, heading, recorded_at, source
+       )
+       VALUES (
+         $1, $2, $3, $4, $5, $6,
+         COALESCE($7::timestamptz, now()), $8
+       )
+       RETURNING *`,
+      [
+        x.organizationId,
+        x.vehicleId,
+        x.latitude,
+        x.longitude,
+        x.speedKph ?? null,
+        x.heading ?? null,
+        x.recordedAt ?? null,
+        x.source
+      ]
+    );
+
+    res.status(201).json(r.rows[0]);
+  } catch (e) {
+    next(e);
+  }
+});
+
+router.get(
+  "/audit",
+  allow("owner", "admin"),
+  async (req, res, next) => {
+    try {
+      const r = await query(
+        `SELECT a.*, u.full_name actor
+         FROM audit_logs a
+         LEFT JOIN users u ON u.id = a.user_id
+         WHERE a.organization_id = $1
+         ORDER BY a.created_at DESC
+         LIMIT 300`,
+        [org(req)]
+      );
+
+      res.json(r.rows);
+    } catch (e) {
+      next(e);
+    }
+  }
+);
+
+router.get("/notifications", async (req, res, next) => {
+  try {
+    const r = await query(
+      `SELECT *
+       FROM notifications
+       WHERE organization_id = $1
+       AND (user_id = $2 OR user_id IS NULL)
+       ORDER BY created_at DESC
+       LIMIT 100`,
+      [org(req), req.session.userId]
+    );
+
+    res.json(r.rows);
+  } catch (e) {
+    next(e);
+  }
+});
+
+router.patch(
+  "/notifications/:id/read",
+  async (req, res, next) => {
+    try {
+      const r = await query(
+        `UPDATE notifications
+         SET read_at = now()
+         WHERE id = $1
+         AND organization_id = $2
+         AND (user_id = $3 OR user_id IS NULL)
+         RETURNING *`,
+        [req.params.id, org(req), req.session.userId]
+      );
+
+      if (!r.rowCount) {
+        return res.status(404).json({
+          error: "Notification not found"
+        });
+      }
+
+      res.json(r.rows[0]);
+    } catch (e) {
+      next(e);
+    }
+  }
+);
+
+router.get(
+  "/team",
+  allow("owner", "admin"),
+  async (req, res, next) => {
+    try {
+      const r = await query(
+        `SELECT
+           m.id,
+           m.role,
+           u.id user_id,
+           u.full_name,
+           u.email,
+           m.created_at
+         FROM memberships m
+         JOIN users u ON u.id = m.user_id
+         WHERE m.organization_id = $1
+         ORDER BY m.created_at`,
+        [org(req)]
+      );
+
+      res.json(r.rows);
+    } catch (e) {
+      next(e);
+    }
+  }
+);
+
+router.patch(
+  "/team/:id",
+  allow("owner", "admin"),
+  async (req, res, next) => {
+    const p = z.object({
+      role: z.enum([
+        "admin", "manager", "dispatcher", "viewer"
+      ])
+    }).safeParse(req.body);
+
+    if (!p.success) {
+      return res.status(400).json({
+        error: "Invalid role"
+      });
+    }
+
+    try {
+      const r = await query(
+        `UPDATE memberships
+         SET role = $1
+         WHERE id = $2
+         AND organization_id = $3
+         AND role <> 'owner'
+         RETURNING *`,
+        [p.data.role, req.params.id, org(req)]
+      );
+
+      if (!r.rowCount) {
+        return res.status(404).json({
+          error: "Membership not found or owner role cannot be changed"
+        });
+      }
+
+      res.json(r.rows[0]);
+    } catch (e) {
+      next(e);
+    }
+  }
+);
+
+router.get("/:resource", async (req, res, next) => {
+  if (req.params.resource === "team") return next();
+
+  const cfg = configs[req.params.resource];
+
+  if (!cfg) {
+    return res.status(404).json({
+      error: "Unknown resource"
+    });
+  }
+
+  try {
+    const r = await query(
+      `SELECT * FROM ${cfg.table}
+       WHERE organization_id = $1
+       ORDER BY created_at DESC
+       LIMIT 500`,
+      [org(req)]
+    );
+
+    res.json(r.rows);
+  } catch (e) {
+    next(e);
+  }
+});
+
+router.post(
+  "/:resource",
+  allow("owner", "admin", "manager", "dispatcher"),
+  async (req, res, next) => {
+    const cfg = configs[req.params.resource];
+
+    if (!cfg) {
+      return res.status(404).json({
+        error: "Unknown resource"
+      });
+    }
+
+    const b = req.body || {};
+
+    for (const f of cfg.required) {
+      if (b[f] === undefined || b[f] === null || b[f] === "") {
+        return res.status(400).json({
+          error: `${f} is required`
+        });
+      }
+    }
+
+    const fields = cfg.fields.filter(f => b[f] !== undefined);
+
+    if (!fields.length) {
+      return res.status(400).json({
+        error: "No supported fields supplied"
+      });
+    }
+
+    try {
+      const relationError = await checkRelatedOwnership(
+        req,
+        req.params.resource,
+        b
+      );
+
+      if (relationError) {
+        return res.status(400).json({
+          error: relationError
+        });
+      }
+
+      const values = fields.map(f => b[f]);
+      const cols = ["organization_id", ...fields];
+      const params = [org(req), ...values];
+
+      const sql = `
+        INSERT INTO ${cfg.table} (${cols.join(",")})
+        VALUES (${params.map((_, i) => `$${i + 1}`).join(",")})
+        RETURNING *
+      `;
+
+      const r = await query(sql, params);
+
+      await audit(
+        req,
+        "create",
+        req.params.resource,
+        r.rows[0].id
+      );
+
+      res.status(201).json(r.rows[0]);
+    } catch (e: any) {
+      if (e.code === "23505") {
+        return res.status(409).json({
+          error: "A record with these details already exists"
+        });
+      }
+
+      if (e.code === "23503") {
+        return res.status(400).json({
+          error: "Related record not found in this organization"
+        });
+      }
+
+      next(e);
+    }
+  }
+);
+
+router.patch(
+  "/:resource/:id",
+  allow("owner", "admin", "manager", "dispatcher"),
+  async (req, res, next) => {
+    const cfg = configs[req.params.resource];
+
+    if (!cfg) {
+      return res.status(404).json({
+        error: "Unknown resource"
+      });
+    }
+
+    const fields = cfg.fields.filter(
+      f => req.body?.[f] !== undefined
+    );
+
+    if (!fields.length) {
+      return res.status(400).json({
+        error: "No supported fields supplied"
+      });
+    }
+
+    try {
+      const relationError = await checkRelatedOwnership(
+        req,
+        req.params.resource,
+        req.body
+      );
+
+      if (relationError) {
+        return res.status(400).json({
+          error: relationError
+        });
+      }
+
+      const values = fields.map(f => req.body[f]);
+      const sets = fields.map(
+        (f, i) => `${f} = $${i + 1}`
+      );
+
+      const r = await query(
+        `UPDATE ${cfg.table}
+         SET ${sets.join(",")}
+         WHERE id = $${fields.length + 1}
+         AND organization_id = $${fields.length + 2}
+         RETURNING *`,
+        [...values, req.params.id, org(req)]
+      );
+
+      if (!r.rowCount) {
+        return res.status(404).json({
+          error: "Record not found"
+        });
+      }
+
+      await audit(
+        req,
+        "update",
+        req.params.resource,
+        req.params.id
+      );
+
+      res.json(r.rows[0]);
+    } catch (e: any) {
+      if (e.code === "23503") {
+        return res.status(400).json({
+          error: "Related record not found in this organization"
+        });
+      }
+
+      next(e);
+    }
+  }
+);
+
+router.delete(
+  "/:resource/:id",
+  allow("owner", "admin"),
+  async (req, res, next) => {
+    const cfg = configs[req.params.resource];
+
+    if (!cfg) {
+      return res.status(404).json({
+        error: "Unknown resource"
+      });
+    }
+
+    try {
+      const r = await query(
+        `DELETE FROM ${cfg.table}
+         WHERE id = $1 AND organization_id = $2
+         RETURNING id`,
+        [req.params.id, org(req)]
+      );
+
+      if (!r.rowCount) {
+        return res.status(404).json({
+          error: "Record not found"
+        });
+      }
+
+      await audit(
+        req,
+        "delete",
+        req.params.resource,
+        req.params.id
+      );
+
+      res.status(204).end();
+    } catch (e: any) {
+      if (e.code === "23503") {
+        return res.status(409).json({
+          error: "This record is linked to other records and cannot be deleted"
+        });
+      }
+
+      next(e);
+    }
+  }
+);
+
+export default router;

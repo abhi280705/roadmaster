@@ -1,0 +1,19 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: roadmaster
+      POSTGRES_USER: roadmaster
+      POSTGRES_PASSWORD: roadmaster_dev_password
+    ports:
+      - "5432:5432"
+    volumes:
+      - roadmaster_pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U roadmaster -d roadmaster"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+volumes:
+  roadmaster_pg:
