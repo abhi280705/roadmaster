@@ -697,3 +697,141 @@ td {
     padding: 8px;
   }
 }
+
+
+/* Dashboard analytics */
+.dashboard-intro {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin: 2px 0 18px;
+  padding: 20px 22px;
+  border: 1px solid #dfe8f5;
+  border-radius: 13px;
+  background: linear-gradient(115deg, #ffffff 0%, #f4f8ff 100%);
+}
+
+.eyebrow {
+  display: block;
+  margin-bottom: 7px;
+  color: #3978cf;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 1.5px;
+}
+
+.dashboard-intro h2 {
+  margin: 0 0 5px;
+  color: #17263c;
+  font-size: 20px;
+  letter-spacing: -.45px;
+}
+
+.dashboard-intro p {
+  margin: 0;
+  color: #748198;
+  font-size: 12px;
+}
+
+.dashboard-updated {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 11px;
+  border: 1px solid #dcefe6;
+  border-radius: 20px;
+  background: #f3fbf7;
+  color: #16845c;
+  font-size: 10px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #22a06b;
+  box-shadow: 0 0 0 3px #22a06b1c;
+}
+
+.dashboard-stats {
+  margin-bottom: 16px;
+}
+
+.dashboard-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: 16px;
+}
+
+.dashboard-panel {
+  min-width: 0;
+  margin: 0;
+}
+
+.dashboard-panel .panelhead {
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.dashboard-panel .panelhead h2 {
+  margin-top: 0;
+}
+
+.dashboard-panel .textbtn {
+  white-space: nowrap;
+}
+
+.dashboard-expenses {
+  grid-column: 1 / -1;
+}
+
+.dashboard-panel .dashboard-report {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  box-shadow: none;
+  margin: 0;
+}
+
+.dashboard-report .barrow:first-child {
+  margin-top: 4px;
+}
+
+.dashboard-empty {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 105px;
+  padding: 18px;
+  border: 1px dashed #dce4ef;
+  border-radius: 9px;
+  background: #fafcff;
+  color: #7b899d;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.dashboard-empty svg {
+  flex: 0 0 auto;
+  color: #6d94cc;
+}
+
+@media (max-width: 740px) {
+  .dashboard-intro {
+    align-items: flex-start;
+    flex-direction: column;
+    padding: 16px;
+  }
+
+  .dashboard-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .dashboard-expenses {
+    grid-column: auto;
+  }
+}

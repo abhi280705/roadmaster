@@ -356,6 +356,7 @@ export default function App() {
   const [form, setForm] = useState<any>({});
   const [search, setSearch] = useState("");
   const [report, setReport] = useState<any>(null);
+  const [dashboardReport, setDashboardReport] = useState<any>(null);
   const [relations, setRelations] = useState<any>({
     vehicles: [],
     drivers: []
@@ -370,6 +371,11 @@ export default function App() {
     try {
       if (page === "dashboard") {
         setStats(await api("/dashboard"));
+        try {
+          setDashboardReport(await api("/reports/summary"));
+        } catch {
+          setDashboardReport(null);
+        }
       } else if (page === "reports") {
         setReport(await api("/reports/summary"));
       } else if (page === "gps") {
@@ -770,70 +776,143 @@ export default function App() {
 
           {page === "dashboard" && (
             <>
-              {stats && (
-                <div className="stats">
-                  <Stat label="Vehicles" value={stats.vehicles?.total} />
-                  <Stat label="On active trips" value={stats.vehicles?.on_trip} />
-                  <Stat label="Drivers" value={stats.drivers} />
-                  <Stat
-                    label="Maintenance jobs open"
-                    value={stats.maintenance?.open}
-                  />
-                  <Stat
-                    label="Compliance due in 30 days"
-                    value={stats.complianceDue}
-                  />
-                  <Stat
-                    label="Active rental bookings"
-                    value={stats.rentals}
-                  />
-                  <Stat
-                    label="Monthly expenses"
-                    value={Number(stats.monthlyExpenses || 0).toLocaleString()}
-                  />
-                  <Stat
-                    label="Trips in progress"
-                    value={stats.trips?.ongoing}
-                  />
-                </div>
+              {busy && !stats ? (
+                <div className="panel">Loading dashboard...</div>
+              ) : (
+                <>
+                  <div className="dashboard-intro">
+                    <div>
+                      <span className="eyebrow">WORKSPACE OVERVIEW</span>
+                      <h2>Your fleet at a glance</h2>
+                      <p>Monitor fleet activity, trips, costs and day-to-day operations.</p>
+                    </div>
+                    <div className="dashboard-updated">
+                      <span className="status-dot" />
+                      Latest saved data
+                    </div>
+                  </div>
+
+                  <div className="stats dashboard-stats">
+                    <Stat label="Total vehicles" value={stats?.vehicles?.total} />
+                    <Stat label="Vehicles on trips" value={stats?.vehicles?.on_trip} />
+                    <Stat label="Registered drivers" value={stats?.drivers} />
+                    <Stat label="Trips in progress" value={stats?.trips?.ongoing} />
+                    <Stat label="Open maintenance jobs" value={stats?.maintenance?.open} />
+                    <Stat label="Compliance due in 30 days" value={stats?.complianceDue} />
+                    <Stat label="Active rental bookings" value={stats?.rentals} />
+                    <Stat
+                      label="Monthly expenses"
+                      value={Number(stats?.monthlyExpenses || 0).toLocaleString("en-IN", {
+                        maximumFractionDigits: 2
+                      })}
+                    />
+                  </div>
+
+                  <div className="dashboard-grid">
+                    <div className="panel dashboard-panel">
+                      <div className="panelhead">
+                        <div>
+                          <span className="eyebrow">FLEET HEALTH</span>
+                          <h2>Vehicle status</h2>
+                        </div>
+                        <button className="textbtn" onClick={() => setPage("vehicles")}>
+                          View vehicles →
+                        </button>
+                      </div>
+                      {dashboardReport?.vehiclesByStatus?.length ? (
+                        <Report
+                          title=""
+                          rows={dashboardReport.vehiclesByStatus}
+                          label="status"
+                        />
+                      ) : (
+                        <div className="dashboard-empty">
+                          <Car size={22} />
+                          <span>Vehicle status analytics will appear as fleet records are added.</span>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="panel dashboard-panel">
+                      <div className="panelhead">
+                        <div>
+                          <span className="eyebrow">TRIP ACTIVITY</span>
+                          <h2>Trip status</h2>
+                        </div>
+                        <button className="textbtn" onClick={() => setPage("trips")}>
+                          View trips →
+                        </button>
+                      </div>
+                      {dashboardReport?.tripsByStatus?.length ? (
+                        <Report
+                          title=""
+                          rows={dashboardReport.tripsByStatus}
+                          label="status"
+                        />
+                      ) : (
+                        <div className="dashboard-empty">
+                          <Route size={22} />
+                          <span>Trip analytics will appear once trips have been recorded.</span>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="panel dashboard-panel dashboard-expenses">
+                      <div className="panelhead">
+                        <div>
+                          <span className="eyebrow">COST CONTROL</span>
+                          <h2>Monthly expense trend</h2>
+                        </div>
+                        <button className="textbtn" onClick={() => setPage("expenses")}>
+                          View expenses →
+                        </button>
+                      </div>
+                      {dashboardReport?.monthlyExpenses?.length ? (
+                        <Report
+                          title=""
+                          rows={dashboardReport.monthlyExpenses}
+                          label="month"
+                          showCurrency
+                        />
+                      ) : (
+                        <div className="dashboard-empty">
+                          <Receipt size={22} />
+                          <span>Monthly expense trends will appear once expenses are recorded.</span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="panel">
+                    <div className="panelhead">
+                      <div>
+                        <span className="eyebrow">QUICK ACTIONS</span>
+                        <h2>Operational shortcuts</h2>
+                      </div>
+                    </div>
+                    <div className="shortcutgrid">
+                      {[
+                        ["Add a vehicle", "vehicles", Car],
+                        ["Register a driver", "drivers", Users],
+                        ["Schedule a trip", "trips", Route],
+                        ["Create a rental", "rentals", CalendarDays],
+                        ["Log maintenance", "maintenance", Wrench],
+                        ["Record an expense", "expenses", Receipt]
+                      ].map(([label, key, Icon]: any) => (
+                        <button
+                          className="shortcut"
+                          key={key}
+                          onClick={() => setPage(key)}
+                        >
+                          <Icon />
+                          <b>{label}</b>
+                          <span>Open module →</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </>
               )}
-
-              <div className="panel">
-                <div className="panelhead">
-                  <h2>Operational shortcuts</h2>
-                </div>
-
-                <div className="shortcutgrid">
-                  {[
-                    ["Add a vehicle", "vehicles", Car],
-                    ["Register a driver", "drivers", Users],
-                    ["Schedule a trip", "trips", Route],
-                    ["Create a rental", "rentals", CalendarDays],
-                    ["Log maintenance", "maintenance", Wrench],
-                    ["Record an expense", "expenses", Receipt]
-                  ].map(([label, key, Icon]: any) => (
-                    <button
-                      className="shortcut"
-                      key={key}
-                      onClick={() => setPage(key)}
-                    >
-                      <Icon />
-                      <b>{label}</b>
-                      <span>Open module →</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="panel">
-                <h2>Getting started</h2>
-                <p className="muted">
-                  Add your fleet and drivers first. Then schedule trips,
-                  record maintenance, attach compliance expiry dates and
-                  track operating costs. GPS requires a device or mobile
-                  app to send location data.
-                </p>
-              </div>
             </>
           )}
 
@@ -1212,8 +1291,8 @@ function Report({
   );
 
   return (
-    <div className="panel">
-      <h2>{title}</h2>
+    <div className="panel dashboard-report">
+      {title && <h2>{title}</h2>}
 
       {!rows?.length ? (
         <p className="muted">No data yet.</p>

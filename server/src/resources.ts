@@ -196,70 +196,171 @@ router.get("/dashboard", async (req, res, next) => {
   try {
     const o = org(req);
 
-    const [v, t, m, e, c, r, d] = await Promise.all([
+    const [
+      vehicles,
+      trips,
+      maintenance,
+      monthlyExpenses,
+      compliance,
+      rentals,
+      drivers,
+      expenseBreakdown,
+      monthlyExpenseTrend,
+      tripPerformance,
+      recentActivity
+    ] = await Promise.all([
       query(
         `SELECT
-          COUNT(*)::int total,
-          COUNT(*) FILTER (WHERE status = 'on_trip')::int on_trip,
-          COUNT(*) FILTER (WHERE status = 'maintenance')::int maintenance
+           COUNT(*)::int AS total,
+           COUNT(*) FILTER (WHERE status = 'on_trip')::int AS on_trip,
+           COUNT(*) FILTER (WHERE status = 'maintenance')::int AS maintenance,
+           COUNT(*) FILTER (WHERE status = 'idle')::int AS available
          FROM vehicles
          WHERE organization_id = $1`,
         [o]
       ),
       query(
         `SELECT
-          COUNT(*)::int total,
-          COUNT(*) FILTER (WHERE status = 'ongoing')::int ongoing
+           COUNT(*)::int AS total,
+           COUNT(*) FILTER (WHERE status = 'ongoing')::int AS ongoing,
+           COUNT(*) FILTER (WHERE status = 'completed')::int AS completed,
+           COUNT(*) FILTER (WHERE status = 'cancelled')::int AS cancelled,
+           COUNT(*) FILTER (WHERE status = 'pending')::int AS pending
          FROM trips
          WHERE organization_id = $1`,
         [o]
       ),
       query(
-        `SELECT COUNT(*)::int open
+        `SELECT COUNT(*)::int AS open
          FROM maintenance_jobs
          WHERE organization_id = $1
-         AND status IN ('open', 'in_progress')`,
+           AND status IN ('open', 'in_progress')`,
         [o]
       ),
       query(
-        `SELECT COALESCE(SUM(amount), 0)::numeric(14,2) total
+        `SELECT currency, SUM(amount)::numeric(14,2) AS total
          FROM expenses
          WHERE organization_id = $1
-         AND DATE_TRUNC('month', occurred_on) =
-             DATE_TRUNC('month', CURRENT_DATE)`,
+           AND occurred_on >= DATE_TRUNC('month', CURRENT_DATE)
+           AND occurred_on < DATE_TRUNC('month', CURRENT_DATE) + INTERVAL '1 month'
+         GROUP BY currency
+         ORDER BY currency`,
         [o]
       ),
       query(
-        `SELECT COUNT(*)::int due
+        `SELECT COUNT(*)::int AS due
          FROM compliance_documents
          WHERE organization_id = $1
-         AND expires_on <= CURRENT_DATE + INTERVAL '30 days'`,
+           AND expires_on >= CURRENT_DATE
+           AND expires_on <= CURRENT_DATE + INTERVAL '30 days'`,
         [o]
       ),
       query(
-        `SELECT COUNT(*)::int pending
+        `SELECT COUNT(*)::int AS pending
          FROM rental_bookings
          WHERE organization_id = $1
-         AND status IN ('pending', 'confirmed', 'active')`,
+           AND status IN ('pending', 'confirmed', 'active')`,
         [o]
       ),
       query(
-        `SELECT COUNT(*)::int total
+        `SELECT COUNT(*)::int AS total
          FROM drivers
          WHERE organization_id = $1
-         AND status <> 'inactive'`,
+           AND status <> 'inactive'`,
+        [o]
+      ),
+      query(
+        `SELECT currency, category, SUM(amount)::numeric(14,2) AS total
+         FROM expenses
+         WHERE organization_id = $1
+           AND occurred_on >= CURRENT_DATE - INTERVAL '11 months'
+         GROUP BY currency, category
+         ORDER BY currency, total DESC`,
+        [o]
+      ),
+      query(
+        `SELECT
+           currency,
+           TO_CHAR(DATE_TRUNC('month', occurred_on), 'YYYY-MM') AS month,
+           SUM(amount)::numeric(14,2) AS total
+         FROM expenses
+         WHERE organization_id = $1
+           AND occurred_on >= DATE_TRUNC('month', CURRENT_DATE) - INTERVAL '5 months'
+         GROUP BY currency, DATE_TRUNC('month', occurred_on)
+         ORDER BY currency, DATE_TRUNC('month', occurred_on)`,
+        [o]
+      ),
+      query(
+        `SELECT
+           COUNT(*)::int AS total,
+           COUNT(*) FILTER (WHERE status = 'completed')::int AS completed,
+           COUNT(*) FILTER (WHERE status = 'ongoing')::int AS ongoing,
+           COUNT(*) FILTER (WHERE status = 'pending')::int AS pending,
+           COUNT(*) FILTER (WHERE status = 'cancelled')::int AS cancelled
+         FROM trips
+         WHERE organization_id = $1`,
+        [o]
+      ),
+      query(
+        `SELECT
+           a.id,
+           a.action,
+           a.entity_type,
+           a.entity_id,
+           a.metadata,
+           a.created_at,
+           u.full_name AS actor
+         FROM audit_logs a
+         LEFT JOIN users u ON u.id = a.user_id
+         WHERE a.organization_id = $1
+         ORDER BY a.created_at DESC
+         LIMIT 8`,
         [o]
       )
     ]);
 
+    const vehicleStats = vehicles.rows[0];
+    const tripStats = trips.rows[0];
+    const vehicleTotal = Number(vehicleStats.total || 0);
+    const tripTotal = Number(tripPerformance.rows[0].total || 0);
+    const completedTrips = Number(tripPerformance.rows[0].completed || 0);
+
     res.json({
-      vehicles: v.rows[0],
-      trips: t.rows[0],
-      maintenance: m.rows[0],
-      monthlyExpenses: e.rows[0].total,
-      complianceDue: c.rows[0].due,
-      rentals: r.rows[0].pending,
-      drivers: d.rows[0].total
+      vehicles: vehicleStats,
+      trips: tripStats,
+      maintenance: maintenance.rows[0],
+      // Backward-compatible scalar only when there is one currency.
+      // When multiple currencies exist, the frontend should use monthlyExpensesByCurrency.
+      monthlyExpenses: monthlyExpenses.rows.length === 1
+        ? monthlyExpenses.rows[0].total
+        : null,
+      monthlyExpensesByCurrency: monthlyExpenses.rows,
+      complianceDue: compliance.rows[0].due,
+      rentals: rentals.rows[0].pending,
+      drivers: drivers.rows[0].total,
+      analytics: {
+        fleetUtilisation: {
+          total: vehicleTotal,
+          inUse: Number(vehicleStats.on_trip || 0),
+          available: Number(vehicleStats.available || 0),
+          maintenance: Number(vehicleStats.maintenance || 0),
+          utilisationPercent: vehicleTotal
+            ? Number(((Number(vehicleStats.on_trip || 0) / vehicleTotal) * 100).toFixed(1))
+            : 0,
+          availabilityPercent: vehicleTotal
+            ? Number(((Number(vehicleStats.available || 0) / vehicleTotal) * 100).toFixed(1))
+            : 0
+        },
+        tripPerformance: {
+          ...tripPerformance.rows[0],
+          completionRate: tripTotal
+            ? Number(((completedTrips / tripTotal) * 100).toFixed(1))
+            : 0
+        },
+        expensesByCategory: expenseBreakdown.rows,
+        monthlyExpenseTrend: monthlyExpenseTrend.rows,
+        recentActivity: recentActivity.rows
+      }
     });
   } catch (e) {
     next(e);
@@ -283,38 +384,28 @@ router.get("/reports/summary", async (req, res, next) => {
          ORDER BY currency, total DESC`,
         [o]
       ),
-
       query(
         `SELECT
            currency,
-           TO_CHAR(
-             DATE_TRUNC('month', occurred_on),
-             'YYYY-MM'
-           ) AS month,
+           TO_CHAR(DATE_TRUNC('month', occurred_on), 'YYYY-MM') AS month,
            SUM(amount)::numeric(14,2) AS total
          FROM expenses
          WHERE organization_id = $1
            AND occurred_on >= CURRENT_DATE - INTERVAL '11 months'
-         GROUP BY
-           currency,
-           DATE_TRUNC('month', occurred_on)
-         ORDER BY
-           currency,
-           DATE_TRUNC('month', occurred_on)`,
+         GROUP BY currency, DATE_TRUNC('month', occurred_on)
+         ORDER BY currency, DATE_TRUNC('month', occurred_on)`,
         [o]
       ),
-
       query(
-        `SELECT status, COUNT(*)::int count
+        `SELECT status, COUNT(*)::int AS count
          FROM vehicles
          WHERE organization_id = $1
          GROUP BY status
          ORDER BY status`,
         [o]
       ),
-
       query(
-        `SELECT status, COUNT(*)::int count
+        `SELECT status, COUNT(*)::int AS count
          FROM trips
          WHERE organization_id = $1
          GROUP BY status
