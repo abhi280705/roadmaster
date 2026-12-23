@@ -560,6 +560,131 @@ router.get(
   }
 );
 
+/**
+ * Generate one shared notification for each expiry milestone reached.
+ * Milestones: 30 days, 15 days, 7 days, and already expired.
+ * Safe to run repeatedly: an existing notification with the same title/body
+ * is not inserted again.
+ */
+export async function runComplianceExpiryChecks(organizationId?: string) {
+  const values: any[] = organizationId ? [organizationId] : [];
+  const orgFilter = organizationId ? 'WHERE x.organization_id = $1' : '';
+
+  const inserted = await query(
+    `WITH expiry_items AS (
+       SELECT
+         v.organization_id,
+         'vehicle-insurance:' || v.id::text AS item_key,
+         'Vehicle insurance'::text AS document_label,
+         'vehicle ' || v.registration_no AS subject_label,
+         v.insurance_expiry AS expires_on
+       FROM vehicles v
+       WHERE v.insurance_expiry IS NOT NULL
+
+       UNION ALL
+
+       SELECT
+         d.organization_id,
+         'driver-licence:' || d.id::text,
+         'Driver licence'::text,
+         'driver ' || d.full_name,
+         d.licence_expiry
+       FROM drivers d
+       WHERE d.licence_expiry IS NOT NULL
+         AND d.status <> 'inactive'
+
+       UNION ALL
+
+       SELECT
+         cd.organization_id,
+         'compliance-document:' || cd.id::text,
+         INITCAP(cd.document_type) || ' document',
+         CASE
+           WHEN v.registration_no IS NOT NULL THEN 'vehicle ' || v.registration_no
+           WHEN d.full_name IS NOT NULL THEN 'driver ' || d.full_name
+           ELSE 'fleet record'
+         END,
+         cd.expires_on
+       FROM compliance_documents cd
+       LEFT JOIN vehicles v ON v.id = cd.vehicle_id
+       LEFT JOIN drivers d ON d.id = cd.driver_id
+       WHERE cd.expires_on IS NOT NULL
+     ), staged AS (
+       SELECT
+         x.*,
+         CASE
+           WHEN x.expires_on < CURRENT_DATE THEN 'Expired'
+           WHEN x.expires_on <= CURRENT_DATE + 7 THEN '7-day reminder'
+           WHEN x.expires_on <= CURRENT_DATE + 15 THEN '15-day reminder'
+           WHEN x.expires_on <= CURRENT_DATE + 30 THEN '30-day reminder'
+           ELSE NULL
+         END AS milestone
+       FROM expiry_items x
+       ${orgFilter}
+     ), candidates AS (
+       SELECT
+         organization_id,
+         CASE
+           WHEN milestone = 'Expired' THEN document_label || ' expired'
+           ELSE document_label || ' expiring'
+         END AS title,
+         document_label || ' for ' || subject_label ||
+           CASE
+             WHEN milestone = 'Expired' THEN ' expired on '
+             ELSE ' expires on '
+           END || TO_CHAR(expires_on, 'DD Mon YYYY') ||
+           CASE
+             WHEN milestone = 'Expired' THEN ' (expired).'
+             ELSE ' (' || milestone || ').'
+           END AS body
+       FROM staged
+       WHERE milestone IS NOT NULL
+     )
+     INSERT INTO notifications (organization_id, user_id, title, body)
+     SELECT c.organization_id, NULL, c.title, c.body
+     FROM candidates c
+     WHERE NOT EXISTS (
+       SELECT 1
+       FROM notifications n
+       WHERE n.organization_id = c.organization_id
+         AND n.user_id IS NULL
+         AND n.title = c.title
+         AND n.body = c.body
+     )`,
+    values
+  );
+
+  const expired = await query(
+    `UPDATE compliance_documents
+     SET status = CASE
+       WHEN expires_on < CURRENT_DATE THEN 'expired'
+       WHEN status = 'expired' THEN 'valid'
+       ELSE status
+     END
+     WHERE (
+       (expires_on < CURRENT_DATE AND status <> 'expired')
+       OR (expires_on >= CURRENT_DATE AND status = 'expired')
+     )
+       ${organizationId ? 'AND organization_id = $1' : ''}`,
+    values
+  );
+
+  return {
+    notificationsCreated: inserted.rowCount || 0,
+    complianceDocumentsMarkedExpired: expired.rowCount || 0
+  };
+}
+
+// Owner/admin can run a check immediately for testing or operational review.
+router.post('/compliance/check-expiries', allow('owner', 'admin'), async (req, res, next) => {
+  try {
+    const result = await runComplianceExpiryChecks(org(req));
+    res.json({ success: true, ...result });
+  } catch (e) {
+    next(e);
+  }
+});
+
 router.get("/notifications", async (req, res, next) => {
   try {
     const r = await query(

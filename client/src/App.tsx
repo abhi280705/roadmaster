@@ -1,4 +1,4 @@
-
+import DocumentManagement from "./DocumentManagement";
 import { useEffect, useMemo, useState } from "react";
 import {
   Car, LayoutDashboard, Route, Wrench, ShieldCheck, Users, Fuel,
@@ -23,6 +23,7 @@ const sections: any[] = [
   { name: "Trips & Dispatch", key: "trips", icon: Route },
   { name: "Maintenance", key: "maintenance", icon: Wrench },
   { name: "Compliance", key: "compliance", icon: ShieldCheck },
+  { name: "Documents", key: "documents", icon: FileText },
   { name: "Fuel Logs", key: "fuel", icon: Fuel },
   { name: "Expenses", key: "expenses", icon: Receipt },
   { name: "Rental Bookings", key: "rentals", icon: CalendarDays },
@@ -355,8 +356,8 @@ export default function App() {
   const [editing, setEditing] = useState<any>(null);
   const [form, setForm] = useState<any>({});
   const [search, setSearch] = useState("");
+  const [notificationFilter, setNotificationFilter] = useState("all");
   const [report, setReport] = useState<any>(null);
-  const [dashboardReport, setDashboardReport] = useState<any>(null);
   const [relations, setRelations] = useState<any>({
     vehicles: [],
     drivers: []
@@ -371,11 +372,6 @@ export default function App() {
     try {
       if (page === "dashboard") {
         setStats(await api("/dashboard"));
-        try {
-          setDashboardReport(await api("/reports/summary"));
-        } catch {
-          setDashboardReport(null);
-        }
       } else if (page === "reports") {
         setReport(await api("/reports/summary"));
       } else if (page === "gps") {
@@ -542,6 +538,18 @@ export default function App() {
       JSON.stringify(row).toLowerCase().includes(search.toLowerCase())
     ),
     [data, search]
+  );
+
+  const unreadNotifications = useMemo(
+    () => data.filter(n => !n.read_at),
+    [data]
+  );
+
+  const visibleNotifications = useMemo(
+    () => filtered.filter(n =>
+      notificationFilter === "unread" ? !n.read_at : true
+    ),
+    [filtered, notificationFilter]
   );
 
   function exportCsv() {
@@ -764,8 +772,9 @@ export default function App() {
                 </>
               )}
 
-              {!cfg && (
-                <button className="secondary" onClick={load}>
+{!cfg && page !== "documents" && (
+  <button className="secondary" onClick={load}>
+                
                   <RefreshCw size={16} /> Refresh
                 </button>
               )}
@@ -773,146 +782,76 @@ export default function App() {
           </div>
 
           {error && <div className="error banner">{error}</div>}
+          {page === "documents" && <DocumentManagement />}
 
           {page === "dashboard" && (
             <>
-              {busy && !stats ? (
-                <div className="panel">Loading dashboard...</div>
-              ) : (
+              {stats && (
                 <>
-                  <div className="dashboard-intro">
-                    <div>
-                      <span className="eyebrow">WORKSPACE OVERVIEW</span>
-                      <h2>Your fleet at a glance</h2>
-                      <p>Monitor fleet activity, trips, costs and day-to-day operations.</p>
-                    </div>
-                    <div className="dashboard-updated">
-                      <span className="status-dot" />
-                      Latest saved data
-                    </div>
+                  <div className="stats">
+                    <Stat label="Total vehicles" value={stats.vehicles?.total} />
+                    <Stat label="Vehicles on trips" value={stats.vehicles?.on_trip} />
+                    <Stat label="Active drivers" value={stats.drivers} />
+                    <Stat label="Open maintenance" value={stats.maintenance?.open} />
+                    <Stat label="Compliance due · 30 days" value={stats.complianceDue} />
+                    <Stat label="Active rental bookings" value={stats.rentals} />
+                    <Stat label="Trips in progress" value={stats.trips?.ongoing} />
                   </div>
 
-                  <div className="stats dashboard-stats">
-                    <Stat label="Total vehicles" value={stats?.vehicles?.total} />
-                    <Stat label="Vehicles on trips" value={stats?.vehicles?.on_trip} />
-                    <Stat label="Registered drivers" value={stats?.drivers} />
-                    <Stat label="Trips in progress" value={stats?.trips?.ongoing} />
-                    <Stat label="Open maintenance jobs" value={stats?.maintenance?.open} />
-                    <Stat label="Compliance due in 30 days" value={stats?.complianceDue} />
-                    <Stat label="Active rental bookings" value={stats?.rentals} />
-                    <Stat
-                      label="Monthly expenses"
-                      value={Number(stats?.monthlyExpenses || 0).toLocaleString("en-IN", {
-                        maximumFractionDigits: 2
-                      })}
-                    />
-                  </div>
+                  <section className="dash-section">
+                    <div className="dash-section-title">
+                      <div><span className="eyebrow">FLEET INTELLIGENCE</span><h2>Operational overview</h2></div>
+                      <span className="live-label"><i /> Based on saved records</span>
+                    </div>
+                    <div className="dash-grid dash-grid-two">
+                      <FleetUtilisation data={stats.analytics?.fleetUtilisation} />
+                      <TripPerformance data={stats.analytics?.tripPerformance} />
+                    </div>
+                  </section>
 
-                  <div className="dashboard-grid">
-                    <div className="panel dashboard-panel">
-                      <div className="panelhead">
-                        <div>
-                          <span className="eyebrow">FLEET HEALTH</span>
-                          <h2>Vehicle status</h2>
-                        </div>
-                        <button className="textbtn" onClick={() => setPage("vehicles")}>
-                          View vehicles →
-                        </button>
-                      </div>
-                      {dashboardReport?.vehiclesByStatus?.length ? (
-                        <Report
-                          title=""
-                          rows={dashboardReport.vehiclesByStatus}
-                          label="status"
-                        />
-                      ) : (
-                        <div className="dashboard-empty">
-                          <Car size={22} />
-                          <span>Vehicle status analytics will appear as fleet records are added.</span>
-                        </div>
-                      )}
+                  <section className="dash-section">
+                    <div className="dash-section-title">
+                      <div><span className="eyebrow">FINANCIAL INTELLIGENCE</span><h2>Expense analytics</h2></div>
                     </div>
+                    <div className="dash-grid dash-grid-two">
+                      <ExpenseBreakdown rows={stats.analytics?.expensesByCategory || []} />
+                      <ExpenseTrend rows={stats.analytics?.monthlyExpenseTrend || []} />
+                    </div>
+                  </section>
 
-                    <div className="panel dashboard-panel">
-                      <div className="panelhead">
-                        <div>
-                          <span className="eyebrow">TRIP ACTIVITY</span>
-                          <h2>Trip status</h2>
-                        </div>
-                        <button className="textbtn" onClick={() => setPage("trips")}>
-                          View trips →
-                        </button>
-                      </div>
-                      {dashboardReport?.tripsByStatus?.length ? (
-                        <Report
-                          title=""
-                          rows={dashboardReport.tripsByStatus}
-                          label="status"
-                        />
-                      ) : (
-                        <div className="dashboard-empty">
-                          <Route size={22} />
-                          <span>Trip analytics will appear once trips have been recorded.</span>
-                        </div>
-                      )}
+                  <section className="dash-section">
+                    <div className="dash-section-title">
+                      <div><span className="eyebrow">WORKSPACE HISTORY</span><h2>Recent activity</h2></div>
+                      <button className="text-action" onClick={() => setPage("audit")}>View audit log →</button>
                     </div>
-
-                    <div className="panel dashboard-panel dashboard-expenses">
-                      <div className="panelhead">
-                        <div>
-                          <span className="eyebrow">COST CONTROL</span>
-                          <h2>Monthly expense trend</h2>
-                        </div>
-                        <button className="textbtn" onClick={() => setPage("expenses")}>
-                          View expenses →
-                        </button>
-                      </div>
-                      {dashboardReport?.monthlyExpenses?.length ? (
-                        <Report
-                          title=""
-                          rows={dashboardReport.monthlyExpenses}
-                          label="month"
-                          showCurrency
-                        />
-                      ) : (
-                        <div className="dashboard-empty">
-                          <Receipt size={22} />
-                          <span>Monthly expense trends will appear once expenses are recorded.</span>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="panel">
-                    <div className="panelhead">
-                      <div>
-                        <span className="eyebrow">QUICK ACTIONS</span>
-                        <h2>Operational shortcuts</h2>
-                      </div>
-                    </div>
-                    <div className="shortcutgrid">
-                      {[
-                        ["Add a vehicle", "vehicles", Car],
-                        ["Register a driver", "drivers", Users],
-                        ["Schedule a trip", "trips", Route],
-                        ["Create a rental", "rentals", CalendarDays],
-                        ["Log maintenance", "maintenance", Wrench],
-                        ["Record an expense", "expenses", Receipt]
-                      ].map(([label, key, Icon]: any) => (
-                        <button
-                          className="shortcut"
-                          key={key}
-                          onClick={() => setPage(key)}
-                        >
-                          <Icon />
-                          <b>{label}</b>
-                          <span>Open module →</span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
+                    <ActivityFeed rows={stats.analytics?.recentActivity || []} />
+                  </section>
                 </>
               )}
+
+              {!stats && !busy && <div className="panel empty">Dashboard data is not available yet. Use Refresh to try again.</div>}
+
+              <div className="panel">
+                <div className="panelhead"><h2>Operational shortcuts</h2></div>
+                <div className="shortcutgrid">
+                  {[
+                    ["Add a vehicle", "vehicles", Car],
+                    ["Register a driver", "drivers", Users],
+                    ["Schedule a trip", "trips", Route],
+                    ["Create a rental", "rentals", CalendarDays],
+                    ["Log maintenance", "maintenance", Wrench],
+                    ["Record an expense", "expenses", Receipt]
+                  ].map(([label, key, Icon]: any) => (
+                    <button className="shortcut" key={key} onClick={() => setPage(key)}>
+                      <Icon /><b>{label}</b><span>Open module →</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="panel">
+                <h2>Getting started</h2>
+                <p className="muted">Add your fleet and drivers first. Then schedule trips, record maintenance, attach compliance expiry dates and track operating costs. GPS requires a device or mobile app to send location data.</p>
+              </div>
             </>
           )}
 
@@ -1106,33 +1045,87 @@ export default function App() {
           )}
 
           {page === "notifications" && (
-            <div className="panel">
-              <h2>Notifications</h2>
+            <div className="notification-center">
+              <div className="notification-summary">
+                <div>
+                  <span className="eyebrow">WORKSPACE INBOX</span>
+                  <h2>Notifications</h2>
+                  <p>Keep track of updates and actions across your fleet.</p>
+                </div>
+                <div className="notification-count">
+                  <strong>{unreadNotifications.length}</strong>
+                  <span>Unread</span>
+                </div>
+              </div>
 
-              {!filtered.length ? (
-                <div className="empty">No notifications yet.</div>
+              <div className="notification-toolbar">
+                <div className="notification-tabs">
+                  <button
+                    className={notificationFilter === "all" ? "active" : ""}
+                    onClick={() => setNotificationFilter("all")}
+                  >All ({data.length})</button>
+                  <button
+                    className={notificationFilter === "unread" ? "active" : ""}
+                    onClick={() => setNotificationFilter("unread")}
+                  >Unread ({unreadNotifications.length})</button>
+                </div>
+                <div className="notification-actions">
+                  <button className="iconbtn" onClick={load} title="Refresh notifications">
+                    <RefreshCw size={16} />
+                  </button>
+                  {unreadNotifications.length > 0 && (
+                    <button
+                      className="notification-markall"
+                      onClick={async () => {
+                        try {
+                          await Promise.all(unreadNotifications.map(n =>
+                            api(`/notifications/${n.id}/read`, { method: "PATCH" })
+                          ));
+                          await load();
+                        } catch (e: any) {
+                          setError(e.message);
+                        }
+                      }}
+                    >Mark all as read</button>
+                  )}
+                </div>
+              </div>
+
+              {!visibleNotifications.length ? (
+                <div className="notification-empty">
+                  <div className="notification-empty-icon"><Bell size={22} /></div>
+                  <b>{notificationFilter === "unread" ? "You're all caught up" : "No notifications yet"}</b>
+                  <span>{notificationFilter === "unread" ? "There are no unread notifications." : "New workspace updates will appear here."}</span>
+                </div>
               ) : (
-                filtered.map(n => (
-                  <div className="notification" key={n.id}>
-                    <b>{n.title}</b>
-                    <p>{n.body}</p>
-                    <small>{n.created_at}</small>
-
-                    {!n.read_at && (
-                      <button
-                        className="textbtn"
-                        onClick={async () => {
-                          await api(`/notifications/${n.id}/read`, {
-                            method: "PATCH"
-                          });
-                          load();
-                        }}
-                      >
-                        Mark read
-                      </button>
-                    )}
-                  </div>
-                ))
+                <div className="notification-list">
+                  {visibleNotifications.map(n => (
+                    <article className={`notification-card ${n.read_at ? "is-read" : "is-unread"}`} key={n.id}>
+                      <div className="notification-card-icon"><Bell size={16} /></div>
+                      <div className="notification-card-content">
+                        <div className="notification-card-heading">
+                          <b>{n.title || "Workspace notification"}</b>
+                          {!n.read_at && <span className="unread-pill">NEW</span>}
+                        </div>
+                        <p>{n.body || "There is an update in your workspace."}</p>
+                        <time>{n.created_at ? new Date(n.created_at).toLocaleString() : "Date unavailable"}</time>
+                      </div>
+                      {!n.read_at && (
+                        <button
+                          className="notification-read-btn"
+                          onClick={async () => {
+                            try {
+                              await api(`/notifications/${n.id}/read`, { method: "PATCH" });
+                              await load();
+                            } catch (e: any) {
+                              setError(e.message);
+                            }
+                          }}
+                        >Mark read</button>
+                      )}
+                    </article>
+                  ))}
+                </div>
               )}
             </div>
           )}
@@ -1250,6 +1243,88 @@ function Stat({ label, value }: any) {
   );
 }
 
+
+function money(value: any, currency = "") {
+  const amount = Number(value || 0);
+  return `${currency ? currency + " " : ""}${amount.toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
+}
+
+function FleetUtilisation({ data }: any) {
+  const d = data || {};
+  const total = Number(d.total || 0);
+  const parts = [
+    { label: "In use", value: Number(d.inUse || 0), color: "#3478f6" },
+    { label: "Available", value: Number(d.available || 0), color: "#19a784" },
+    { label: "Maintenance", value: Number(d.maintenance || 0), color: "#e5a13a" }
+  ];
+  let offset = 0;
+  const gradient = total ? parts.map(part => {
+    const from = offset; offset += (part.value / total) * 100;
+    return `${part.color} ${from}% ${offset}%`;
+  }).join(", ") : "#e9edf4 0% 100%";
+  return <div className="analytics-card">
+    <div className="analytics-card-head"><div><h3>Fleet utilisation</h3><p>How your vehicles are currently allocated</p></div><span className="card-icon">▣</span></div>
+    <div className="fleet-chart-wrap">
+      <div className="donut" style={{ background: `conic-gradient(${gradient})` }}><div><strong>{Number(d.utilisationPercent || 0)}%</strong><small>in use</small></div></div>
+      <div className="legend-list">{parts.map(part => <div className="legend-row" key={part.label}><i style={{ background: part.color }} /><span>{part.label}</span><b>{part.value}</b></div>)}<div className="legend-total"><span>Total fleet</span><b>{total}</b></div></div>
+    </div>
+    {!total && <p className="empty-hint">Add vehicles to see fleet utilisation.</p>}
+  </div>;
+}
+
+function TripPerformance({ data }: any) {
+  const d = data || {};
+  const total = Number(d.total || 0);
+  const parts = [
+    { label: "Completed", value: Number(d.completed || 0), color: "#19a784" },
+    { label: "Ongoing", value: Number(d.ongoing || 0), color: "#3478f6" },
+    { label: "Pending / scheduled", value: Number(d.pending || 0), color: "#e5a13a" },
+    { label: "Cancelled", value: Number(d.cancelled || 0), color: "#d66b73" }
+  ];
+  return <div className="analytics-card">
+    <div className="analytics-card-head"><div><h3>Trip performance</h3><p>Trip status distribution across your workspace</p></div><span className="card-icon">↗</span></div>
+    <div className="trip-rate"><strong>{Number(d.completionRate || 0)}%</strong><span>completion rate</span><small>{total} total trips</small></div>
+    <div className="stacked-bar">{parts.map(part => <i key={part.label} style={{ width: `${total ? (part.value / total) * 100 : 0}%`, background: part.color }} />)}</div>
+    <div className="trip-legend">{parts.map(part => <div key={part.label}><i style={{ background: part.color }} /><span>{part.label}</span><b>{part.value}</b></div>)}</div>
+    {!total && <p className="empty-hint">Trips will appear here once scheduled.</p>}
+  </div>;
+}
+
+function ExpenseBreakdown({ rows }: any) {
+  const groups = Object.entries((rows || []).reduce((acc: any, row: any) => {
+    const currency = row.currency || "Unspecified";
+    (acc[currency] ||= []).push(row);
+    return acc;
+  }, {}));
+  return <div className="analytics-card">
+    <div className="analytics-card-head"><div><h3>Spending by category</h3><p>Expense totals grouped by currency</p></div><span className="card-icon">₹</span></div>
+    {!groups.length ? <p className="empty-hint">No expense records in the reporting period.</p> : groups.map(([currency, items]: any) => {
+      const max = Math.max(1, ...items.map((r: any) => Number(r.total || 0)));
+      return <div className="currency-group" key={currency}><div className="currency-heading">{currency}</div>{items.slice(0, 7).map((r: any, i: number) => <div className="expense-row" key={`${currency}-${r.category}-${i}`}><div><span>{r.category || "Uncategorised"}</span><b>{money(r.total, currency)}</b></div><div className="expense-track"><i style={{ width: `${(Number(r.total || 0) / max) * 100}%` }} /></div></div>)}</div>;
+    })}
+  </div>;
+}
+
+function ExpenseTrend({ rows }: any) {
+  const groups = Object.entries((rows || []).reduce((acc: any, row: any) => {
+    const currency = row.currency || "Unspecified";
+    (acc[currency] ||= []).push(row);
+    return acc;
+  }, {}));
+  return <div className="analytics-card">
+    <div className="analytics-card-head"><div><h3>Monthly expense trend</h3><p>Last six months, shown separately by currency</p></div><span className="card-icon">⌁</span></div>
+    {!groups.length ? <p className="empty-hint">Monthly spending will appear when expenses are recorded.</p> : groups.map(([currency, items]: any) => {
+      const max = Math.max(1, ...items.map((r: any) => Number(r.total || 0)));
+      return <div className="trend-group" key={currency}><div className="currency-heading">{currency}</div><div className="trend-chart">{items.map((r: any) => <div className="trend-column" key={`${currency}-${r.month}`} title={`${r.month}: ${money(r.total, currency)}`}><div className="trend-bar-area"><i style={{ height: `${Math.max(3, (Number(r.total || 0) / max) * 100)}%` }} /></div><span>{new Date(`${r.month}-01T00:00:00`).toLocaleDateString("en", { month: "short" })}</span></div>)}</div></div>;
+    })}
+  </div>;
+}
+
+function ActivityFeed({ rows }: any) {
+  if (!rows?.length) return <div className="analytics-card"><p className="empty-hint">No activity has been recorded yet.</p></div>;
+  return <div className="analytics-card activity-feed">{rows.map((row: any, index: number) => <div className="activity-row" key={row.id || index}><div className="activity-dot">{String(row.action || "A").slice(0, 1).toUpperCase()}</div><div className="activity-copy"><b>{String(row.action || "Updated").replaceAll("_", " ")}</b><span>{row.actor || "Workspace user"} · {String(row.entity_type || "record").replaceAll("_", " ")}</span></div><time>{row.created_at ? new Date(row.created_at).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : ""}</time></div>)}</div>;
+}
+
 function DataTable({ rows, keys }: any) {
   return !rows?.length ? (
     <div className="empty">No records available.</div>
@@ -1291,8 +1366,8 @@ function Report({
   );
 
   return (
-    <div className="panel dashboard-report">
-      {title && <h2>{title}</h2>}
+    <div className="panel">
+      <h2>{title}</h2>
 
       {!rows?.length ? (
         <p className="muted">No data yet.</p>
