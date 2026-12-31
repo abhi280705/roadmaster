@@ -7,3 +7,6 @@ build/
 coverage/
 .DS_Store
 server/.roadmaster-private-documents/
+# Local development files
+*.tsbuildinfo
+*.backup

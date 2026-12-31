@@ -1,5 +1,6 @@
 
 import { Router, Request, Response, NextFunction } from "express";
+import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
 import { query } from "./db.js";
 
@@ -189,6 +190,104 @@ async function audit(
     ]
   );
 }
+
+router.post("/gps/ingest", async (req, res, next) => {
+  const token = req.header("x-gps-device-token");
+
+  if (!token || !/^rmd_[a-f0-9]{64}$/.test(token)) {
+    return res.status(401).json({
+      error: "Missing or invalid GPS device token"
+    });
+  }
+
+  const p = z.object({
+    latitude: z.number().min(-90).max(90),
+    longitude: z.number().min(-180).max(180),
+    speedKph: z.number().min(0).optional(),
+    heading: z.number().min(0).max(360).optional(),
+    recordedAt: z.string().datetime().optional()
+  }).safeParse(req.body);
+
+  if (!p.success) {
+    return res.status(400).json({
+      error: "Invalid GPS payload",
+      details: p.error.flatten()
+    });
+  }
+
+  try {
+    const tokenHash = createHash("sha256")
+      .update(token)
+      .digest("hex");
+
+    const deviceResult = await query(
+      `SELECT
+         id,
+         organization_id,
+         vehicle_id,
+         device_type
+       FROM gps_devices
+       WHERE token_hash = $1
+         AND revoked_at IS NULL`,
+      [tokenHash]
+    );
+
+    if (!deviceResult.rowCount) {
+      return res.status(401).json({
+        error: "GPS device is not registered or has been revoked"
+      });
+    }
+
+    const device = deviceResult.rows[0];
+    const x = p.data;
+
+    const result = await query(
+      `INSERT INTO gps_locations
+       (
+         organization_id,
+         vehicle_id,
+         device_id,
+         latitude,
+         longitude,
+         speed_kph,
+         heading,
+         recorded_at,
+         source
+       )
+       VALUES (
+         $1, $2, $3, $4, $5, $6, $7,
+         COALESCE($8::timestamptz, NOW()),
+         $9
+       )
+       RETURNING *`,
+      [
+        device.organization_id,
+        device.vehicle_id,
+        device.id,
+        x.latitude,
+        x.longitude,
+        x.speedKph ?? null,
+        x.heading ?? null,
+        x.recordedAt ?? null,
+        device.device_type
+      ]
+    );
+
+    await query(
+      `UPDATE gps_devices
+       SET last_seen_at = NOW()
+       WHERE id = $1`,
+      [device.id]
+    );
+
+    res.status(201).json({
+      message: "GPS location received successfully",
+      location: result.rows[0]
+    });
+  } catch (e) {
+    next(e);
+  }
+});
 
 router.use(auth);
 
@@ -445,6 +544,130 @@ router.get("/integrations/status", (req, res) =>
   })
 );
 
+// Register a hardware or mobile GPS device for a vehicle.
+router.post(
+  "/gps/devices",
+  allow("owner", "admin"),
+  async (req, res, next) => {
+    const p = z.object({
+      vehicleId: z.string().uuid(),
+      deviceName: z.string().trim().min(2).max(100),
+      deviceType: z.enum(["hardware", "mobile"]),
+      provider: z.string().trim().min(2).max(100).default("generic")
+    }).safeParse(req.body);
+
+    if (!p.success) {
+      return res.status(400).json({
+        error: "Invalid GPS device details",
+        details: p.error.flatten()
+      });
+    }
+
+    try {
+      const x = p.data;
+      const organizationId = org(req);
+
+      const vehicle = await query(
+        `SELECT id, registration_no
+         FROM vehicles
+         WHERE id = $1 AND organization_id = $2`,
+        [x.vehicleId, organizationId]
+      );
+
+      if (!vehicle.rowCount) {
+        return res.status(404).json({
+          error: "Vehicle not found in this organization"
+        });
+      }
+
+      // The raw token is returned only once.
+      const token = `rmd_${randomBytes(32).toString("hex")}`;
+      const tokenHash = createHash("sha256")
+        .update(token)
+        .digest("hex");
+
+      const result = await query(
+        `INSERT INTO gps_devices
+         (
+           organization_id,
+           vehicle_id,
+           device_name,
+           device_type,
+           provider,
+           token_hash
+         )
+         VALUES ($1, $2, $3, $4, $5, $6)
+         RETURNING
+           id,
+           vehicle_id,
+           device_name,
+           device_type,
+           provider,
+           created_at`,
+        [
+          organizationId,
+          x.vehicleId,
+          x.deviceName,
+          x.deviceType,
+          x.provider,
+          tokenHash
+        ]
+      );
+
+      res.status(201).json({
+        message: "GPS device registered successfully",
+        device: result.rows[0],
+        token,
+        warning: "Save this token securely. It cannot be retrieved again."
+      });
+    } catch (e) {
+      next(e);
+    }
+  }
+);
+
+// Revoke a GPS device token.
+router.patch(
+  "/gps/devices/:id/revoke",
+  allow("owner", "admin"),
+  async (req, res, next) => {
+    const p = z.object({
+      id: z.string().uuid()
+    }).safeParse(req.params);
+
+    if (!p.success) {
+      return res.status(400).json({
+        error: "Invalid device ID"
+      });
+    }
+
+    try {
+      const result = await query(
+        `UPDATE gps_devices
+         SET revoked_at = NOW()
+         WHERE id = $1
+           AND organization_id = $2
+           AND revoked_at IS NULL
+         RETURNING id, device_name, revoked_at`,
+        [p.data.id, org(req)]
+      );
+
+      if (!result.rowCount) {
+        return res.status(404).json({
+          error: "Active GPS device not found"
+        });
+      }
+
+      res.json({
+        message: "GPS device revoked successfully",
+        device: result.rows[0]
+      });
+    } catch (e) {
+      next(e);
+    }
+  }
+);
+
 router.get("/gps/latest", async (req, res, next) => {
   try {
     const r = await query(
@@ -466,77 +689,6 @@ router.get("/gps/latest", async (req, res, next) => {
   }
 });
 
-router.post("/gps/ingest", async (req, res, next) => {
-  if (
-    !process.env.GPS_INGEST_KEY ||
-    req.header("x-gps-ingest-key") !== process.env.GPS_INGEST_KEY
-  ) {
-    return res.status(401).json({
-      error: "Invalid GPS ingestion key"
-    });
-  }
-
-  const p = z.object({
-    organizationId: z.string().uuid(),
-    vehicleId: z.string().uuid(),
-    latitude: z.number().min(-90).max(90),
-    longitude: z.number().min(-180).max(180),
-    speedKph: z.number().min(0).optional(),
-    heading: z.number().min(0).max(360).optional(),
-    recordedAt: z.string().datetime().optional(),
-    source: z.string().max(50).default("device")
-  }).safeParse(req.body);
-
-  if (!p.success) {
-    return res.status(400).json({
-      error: "Invalid GPS payload",
-      details: p.error.flatten()
-    });
-  }
-
-  try {
-    const x = p.data;
-
-    const v = await query(
-      `SELECT id FROM vehicles
-       WHERE id = $1 AND organization_id = $2`,
-      [x.vehicleId, x.organizationId]
-    );
-
-    if (!v.rowCount) {
-      return res.status(404).json({
-        error: "Vehicle not found in organization"
-      });
-    }
-
-    const r = await query(
-      `INSERT INTO gps_locations
-       (
-         organization_id, vehicle_id, latitude, longitude,
-         speed_kph, heading, recorded_at, source
-       )
-       VALUES (
-         $1, $2, $3, $4, $5, $6,
-         COALESCE($7::timestamptz, now()), $8
-       )
-       RETURNING *`,
-      [
-        x.organizationId,
-        x.vehicleId,
-        x.latitude,
-        x.longitude,
-        x.speedKph ?? null,
-        x.heading ?? null,
-        x.recordedAt ?? null,
-        x.source
-      ]
-    );
-
-    res.status(201).json(r.rows[0]);
-  } catch (e) {
-    next(e);
-  }
-});
 
 router.get(
   "/audit",

@@ -1,4 +1,5 @@
 import DocumentManagement from "./DocumentManagement";
+import GPSMap from "./GPSMap";
 import { useEffect, useMemo, useState } from "react";
 import {
   Car, LayoutDashboard, Route, Wrench, ShieldCheck, Users, Fuel,
@@ -401,6 +402,22 @@ export default function App() {
   useEffect(() => {
     load();
   }, [page, me]);
+
+useEffect(() => {
+  if (page !== "gps" || !me) return;
+
+  const interval = window.setInterval(async () => {
+    try {
+      const locations = await api("/gps/latest");
+      setData(locations);
+    } catch (e: any) {
+      setError(e.message);
+    }
+  }, 15000);
+
+  return () => window.clearInterval(interval);
+}, [page, me]);
+
 
   async function authSubmit(e: any) {
     e.preventDefault();
@@ -933,11 +950,51 @@ export default function App() {
               </div>
 
               <p className="muted">
-                GPS records appear after a connected tracker or mobile app
-                posts coordinates to the secure ingestion endpoint.
-                Coordinates are shown here; a map provider is required
-                for a live map.
-              </p>
+  Vehicle locations are displayed on the live map.
+  Connected GPS trackers and mobile applications report
+  coordinates automatically. Locations refresh every 15 seconds.
+</p>
+
+<div
+  style={{
+    display: "grid",
+    gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
+    gap: "14px",
+    margin: "20px 0"
+  }}
+>
+  <div className="panel" style={{ margin: 0, padding: "18px" }}>
+    <p className="muted">Vehicles reporting</p>
+    <h2>{data.length}</h2>
+    <span className="muted">Vehicles with GPS records</span>
+  </div>
+
+  <div className="panel" style={{ margin: 0, padding: "18px" }}>
+    <p className="muted">Moving vehicles</p>
+    <h2>
+      {data.filter((row: any) => Number(row.speed_kph) > 0).length}
+    </h2>
+    <span className="muted">Reported speed above 0 km/h</span>
+  </div>
+
+  <div className="panel" style={{ margin: 0, padding: "18px" }}>
+    <p className="muted">Last GPS update</p>
+    <h2 style={{ fontSize: "17px" }}>
+      {data.length
+        ? new Date(
+            Math.max(...data.map((row: any) =>
+              new Date(row.recorded_at).getTime()
+            ))
+          ).toLocaleTimeString()
+        : "No updates"}
+    </h2>
+    <span className="muted">Most recent recorded location</span>
+  </div>
+</div>
+
+              <div style={{ margin: "20px 0" }}>
+  <GPSMap locations={data} />
+</div>
 
               {!filtered.length ? (
                 <div className="empty">No GPS reports received yet.</div>
